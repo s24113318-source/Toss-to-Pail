@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Ball in the Bucket</title>
+<style>
+    body {
+        margin: 0;
+        background: #1a1a1a;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        height: 100vh;
+        color: white;
+        font-family: Arial;
+    }
+    canvas {
+        background: #2b2b2b;
+        border: 3px solid #444;
+    }
+</style>
+</head>
+<body>
+
+<canvas id="game" width="750" height="500"></canvas>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+let W = canvas.width;
+let H = canvas.height;
+
+// Ball
+let ball = {
+    x: 120, 
+    y: H - 80,
+    vx: 0,
+    vy: 0,
+    r: 12,
+    dragging: false
+};
+
+// Bucket (tilted)
+let bucket = {
+    x: 550,
+    y: H - 160,
+    w: 140,
+    h: 80,
+    angle: -0.4
+};
+
+let dragStart = null;
+let gravity = 0.4;
+
+// reset ball
+function resetBall() {
+    ball.x = 120;
+    ball.y = H - 80;
+    ball.vx = 0;
+    ball.vy = 0;
+}
+
+// draw bucket
+function drawBucket() {
+    ctx.save();
+    ctx.translate(bucket.x, bucket.y);
+    ctx.rotate(bucket.angle);
+
+    ctx.fillStyle = "#996633";
+    ctx.fillRect(-bucket.w/2, -bucket.h/2, bucket.w, bucket.h);
+
+    ctx.fillStyle = "#5e3a1a";
+    ctx.fillRect(-bucket.w/2 + 10, -bucket.h/2 + 10, bucket.w - 20, bucket.h - 20);
+
+    ctx.restore();
+}
+
+// draw ball
+function drawBall() {
+    ctx.beginPath();
+    ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+    ctx.fillStyle = "white";
+    ctx.fill();
+}
+
+// physics
+function update() {
+    if (!ball.dragging) {
+        ball.vy += gravity;
+        ball.x += ball.vx;
+        ball.y += ball.vy;
+    }
+
+    // floor
+    if (ball.y + ball.r > H) {
+        ball.y = H - ball.r;
+        ball.vy = -ball.vy * 0.4;
+        ball.vx *= 0.9;
+    }
+
+    // CHECK: inside bucket
+    let bx = bucket.x;
+    let by = bucket.y;
+
+    let angle = bucket.angle;
+    let cos = Math.cos(-angle);
+    let sin = Math.sin(-angle);
+
+    let rx = cos * (ball.x - bx) - sin * (ball.y - by);
+    let ry = sin * (ball.x - bx) + cos * (ball.y - by);
+
+    if (rx > -bucket.w/2 + 15 && rx < bucket.w/2 - 15 &&
+        ry > -bucket.h/2 + 15 && ry < bucket.h/2 - 15 &&
+        ball.vy > 0) {
+
+        // "caught"
+        ball.vx = 0;
+        ball.vy = 0;
+        ball.y += 0.3;
+    }
+}
+
+// main loop
+function loop() {
+    ctx.clearRect(0,0,W,H);
+
+    drawBucket();
+    drawBall();
+    update();
+
+    requestAnimationFrame(loop);
+}
+loop();
+
+// mouse events
+canvas.addEventListener("mousedown", (e)=>{
+    let rect = canvas.getBoundingClientRect();
+    let mx = e.clientX - rect.left;
+    let my = e.clientY - rect.top;
+
+    if (Math.hypot(mx - ball.x, my - ball.y) < 25) {
+        ball.dragging = true;
+        dragStart = { x: mx, y: my };
+        ball.vx = 0;
+        ball.vy = 0;
+    }
+});
+
+canvas.addEventListener("mousemove", (e)=>{
+    if (!ball.dragging) return;
+    let rect = canvas.getBoundingClientRect();
+    ball.x = e.clientX - rect.left;
+    ball.y = e.clientY - rect.top;
+});
+
+canvas.addEventListener("mouseup", (e)=>{
+    if (!ball.dragging) return;
+    ball.dragging = false;
+
+    let rect = canvas.getBoundingClientRect();
+    let mx = e.clientX - rect.left;
+    let my = e.clientY - rect.top;
+
+    let dx = dragStart.x - mx;
+    let dy = dragStart.y - my;
+
+    ball.vx = dx * 0.25;
+    ball.vy = dy * 0.25;
+});
+
+// reset with space
+window.addEventListener("keydown", (e)=>{
+    if (e.code === "Space") resetBall();
+});
+</script>
+
+</body>
+</html>
