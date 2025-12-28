@@ -1,178 +1,1119 @@
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
 <head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>Ball in the Bucket</title>
 <style>
-    body {
-        margin: 0;
-        background: #1a1a1a;
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        height: 100vh;
-        color: white;
-        font-family: Arial;
-    }
-    canvas {
-        background: #2b2b2b;
-        border: 3px solid #444;
-    }
+  :root{ --canvas-w:1280px; --canvas-h:720px; --accent:#ff9ef2; --bg:#05040a; }
+  html,body{height:100%;margin:0;background:var(--bg);font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial;}
+  .wrap{display:flex;align-items:center;justify-content:center;height:100%;padding:10px;box-sizing:border-box;}
+  canvas{width:100%;max-width:var(--canvas-w);height:auto;border-radius:14px;box-shadow:0 30px 80px rgba(0,0,0,0.6);display:block;background:transparent;}
+  .note{position:fixed;left:14px;bottom:14px;color:#fff;font-size:13px;opacity:0.9}
+  @media (max-width:700px){ .wrap{padding:6px;} canvas{border-radius:8px;} }
 </style>
 </head>
 <body>
-
-<canvas id="game" width="750" height="500"></canvas>
+<div class="wrap">
+  <canvas id="game" width="1280" height="720"></canvas>
+</div>
+<div class="note">Move mouse to aim → Click to throw → Space to continue</div>
 
 <script>
-const canvas = document.getElementById("game");
-const ctx = canvas.getContext("2d");
+// =============================
+// Ball in the Bucket
+// =============================
 
-let W = canvas.width;
-let H = canvas.height;
+// Canvas & timing
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
 
-// Ball
+// Set canvas size to fit device screen
+function resizeCanvas() {
+  const maxWidth = window.innerWidth - 20;
+  const maxHeight = window.innerHeight - 20;
+  const aspectRatio = 1280 / 720;
+  
+  let width = maxWidth;
+  let height = width / aspectRatio;
+  
+  if (height > maxHeight) {
+    height = maxHeight;
+    width = height * aspectRatio;
+  }
+  
+  canvas.style.width = width + 'px';
+  canvas.style.height = height + 'px';
+}
+
+resizeCanvas();
+window.addEventListener('resize', resizeCanvas);
+
+const W = canvas.width, H = canvas.height;
+let lastTime = performance.now();
+let menuTime = 0; // tracks time for menu animations
+
+// Load background image
+const bgImage = new Image();
+bgImage.src = 'image/bg5.png';
+
+// Load menu background image
+const menuBgImage = new Image();
+menuBgImage.src = 'image/bg3.png';
+
+// Load pail image
+const pailImage = new Image();
+pailImage.src = 'image/pail.png';
+
+// -----------------------------
+// Configurations for difficulties
+// -----------------------------
+const CONFIGS = {
+  easy: {
+    maxPower: 50,
+    powerOscSpeed: 0.3,
+    bezierBaseSpeed: 0.08,
+    baseArcHeight: 350,
+    arcPowerScale: 0.8,
+    rimYOffset: 0.15,
+    rimRxFactor: 0.5,
+    rimRyFactor: 0.2,
+    bucketWobbleAmount: 8,
+    bucketWobbleDecay: 0.88,
+    rimBounceAmount: 12,
+    rimBounceSpeed: 0.04
+  },
+  medium: {
+    maxPower: 40,
+    powerOscSpeed: 0.4,
+    bezierBaseSpeed: 0.11,
+    baseArcHeight: 330,
+    arcPowerScale: 1.0,
+    rimYOffset: 0.12,
+    rimRxFactor: 0.46,
+    rimRyFactor: 0.18,
+    bucketWobbleAmount: 10,
+    bucketWobbleDecay: 0.86,
+    rimBounceAmount: 14,
+    rimBounceSpeed: 0.045
+  },
+  hard: {
+    maxPower: 35,
+    powerOscSpeed: 0.5,
+    bezierBaseSpeed: 0.16,
+    baseArcHeight: 310,
+    arcPowerScale: 1.2,
+    rimYOffset: 0.1,
+    rimRxFactor: 0.42,
+    rimRyFactor: 0.16,
+    bucketWobbleAmount: 12,
+    bucketWobbleDecay: 0.84,
+    rimBounceAmount: 16,
+    rimBounceSpeed: 0.05
+  }
+};
+
+let CONFIG = CONFIGS.medium; // Default, will be set based on selection
+
+// -----------------------------
+// Game states
+// -----------------------------
+let gameState = 'menu'; // 'menu', 'playing', or 'gameOver'
+let selectedDifficulty = 'medium';
+
+// Transition effect
+let transitioning = false;
+let transitionAlpha = 0;
+let transitionDirection = 0; // 1 = fade out, -1 = fade in
+let nextState = null;
+
+// -----------------------------
+// Game state
+// -----------------------------
+let score = 0;
+let best = 0;
+let tries = 3;
+let streak = 0;
+
+let aimPhase = true;
+let powerPhase = false; // New: power knob phase after ball positioned
+let ballMoving = true; // Ball auto-moves left-right during positioning
+let ballDirection = 1; // 1 = right, -1 = left
+let ballMoveSpeed = 6; // pixels per frame
+let powerActive = false;
+let power = 0;
+let powerDir = 1;
+let shotPower = 0; // Captures power at launch so flight matches chosen knob value
+
+let gameOver = false;
+
+// Ball object
 let ball = {
-    x: 120, 
-    y: H - 80,
-    vx: 0,
-    vy: 0,
-    r: 12,
-    dragging: false
+  x: W*0.5, y: H*0.88, r: 16,
+  trail: [],
+  shot: false,
+  waitingReset: false,
+  bezier: null,
+  t: 0,
+  disappear: false,
+  rimBounce: false, rimBounceT:0, rimBounceBaseY:0,
+  // bounce-out physics for missed shots
+  bounceOut: false,
+  bvx: 0,
+  bvy: 0,
+  gravity: 0.6,
+  targetBucket: null
 };
 
-// Bucket (tilted)
-let bucket = {
-    x: 550,
-    y: H - 160,
-    w: 140,
-    h: 80,
-    angle: -0.4
-};
+// Buckets: medium carnival style
+let buckets = [
+  { x: W*0.5, y: H*0.64, width: 160, height: 110, tilt: 0, wobble: 0 }
+];
 
-let dragStart = null;
-let gravity = 0.4;
+// Particles/confetti
+let particles = [];
 
-// reset ball
-function resetBall() {
-    ball.x = 120;
-    ball.y = H - 80;
-    ball.vx = 0;
-    ball.vy = 0;
+// Falling tears for game over screen
+let fallingTears = [];
+
+// -----------------------------
+// Helpers
+// -----------------------------
+function clamp(v,a,b){ return Math.max(a, Math.min(b, v)); }
+function rnd(a,b){ return a + Math.random()*(b-a); }
+function roundRect(ctx,x,y,w,h,r,fill=false,stroke=true){
+  if(typeof r==='undefined') r=6;
+  ctx.beginPath(); ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+  if(fill) ctx.fill(); if(stroke) ctx.stroke();
+}
+function drawTextOutline(text,x,y,font='20px Inter',fill='#ffd',stroke='#fff'){
+  ctx.save(); ctx.font = font; ctx.lineWidth = 6; ctx.strokeStyle = stroke; ctx.strokeText(text,x,y); ctx.fillStyle = fill; ctx.fillText(text,x,y); ctx.restore();
+}
+function bezierPoint(p0,p1,p2,t){
+  const u = 1 - t;
+  const x = u*u*p0.x + 2*u*t*p1.x + t*t*p2.x;
+  const y = u*u*p0.y + 2*u*t*p1.y + t*t*p2.y;
+  return {x,y};
+}
+function rotatePoint(px,py,ang){
+  const c = Math.cos(ang), s = Math.sin(ang);
+  return { x: px*c - py*s, y: px*s + py*c };
+}
+function worldToBucketLocal(px,py,b){
+  const dx = px - b.x;
+  const dy = py - b.y;
+  const ang = -b.tilt * Math.PI/180;
+  return rotatePoint(dx, dy, ang);
+}
+function pointInBucketOpening(px,py,b){
+  const inYOffset = b.height * CONFIG.rimYOffset;
+  const rx = b.width * CONFIG.rimRxFactor * 0.8; // Match bucket size
+  const ry = b.height * CONFIG.rimRyFactor * 0.8; // Match bucket size
+  const local = worldToBucketLocal(px,py,b);
+  const lx = local.x;
+  const ly = local.y - inYOffset;
+  const v = (lx*lx)/(rx*rx) + (ly*ly)/(ry*ry);
+  return v <= 1;
 }
 
-// draw bucket
-function drawBucket() {
+// -----------------------------
+// Transition effect
+// -----------------------------
+function startTransition(toState){
+  transitioning = true;
+  transitionDirection = 1; // Start fading out
+  transitionAlpha = 0;
+  nextState = toState;
+}
+
+function updateTransition(){
+  if(!transitioning) return;
+  
+  transitionAlpha += transitionDirection * 0.05;
+  
+  if(transitionDirection === 1 && transitionAlpha >= 1){
+    // Finished fading out, switch state
+    transitionAlpha = 1;
+    gameState = nextState;
+    transitionDirection = -1; // Start fading in
+  } else if(transitionDirection === -1 && transitionAlpha <= 0){
+    // Finished fading in
+    transitionAlpha = 0;
+    transitioning = false;
+    nextState = null;
+  }
+}
+
+function drawTransition(){
+  if(!transitioning && transitionAlpha <= 0) return;
+  ctx.fillStyle = `rgba(0,0,0,${transitionAlpha})`;
+  ctx.fillRect(0, 0, W, H);
+}
+
+// -----------------------------
+// Particles
+// -----------------------------
+function spawnParticles(x,y,color='rgba(255,200,120,1)',count=18){
+  for(let i=0;i<count;i++){
+    particles.push({
+      x,y,
+      vx: rnd(-3.8,3.8),
+      vy: rnd(-7.5,-0.8),
+      life: rnd(28,70),
+      col: color,
+      size: rnd(1.6,5)
+    });
+  }
+}
+function updateParticles(){
+  for(let p of particles){
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.22;
+    p.life--;
+  }
+  particles = particles.filter(p=>p.life>0);
+}
+function drawParticles(){
+  for(let p of particles){
+    ctx.globalAlpha = clamp(p.life/70,0,1);
+    ctx.fillStyle = p.col;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.size,0,Math.PI*2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+// -----------------------------
+// Falling tears for game over
+// -----------------------------
+function spawnFallingTears(){
+  // Spawn new tears randomly
+  if(Math.random() < 0.15){
+    fallingTears.push({
+      x: rnd(W * 0.1, W * 0.9),
+      y: -20,
+      vy: rnd(3, 6),
+      size: rnd(8, 16),
+      opacity: rnd(0.6, 1)
+    });
+  }
+}
+
+function updateFallingTears(){
+  for(let tear of fallingTears){
+    tear.y += tear.vy;
+    tear.vy += 0.15; // slight gravity
+  }
+  // Remove tears that are off screen
+  fallingTears = fallingTears.filter(t => t.y < H + 50);
+}
+
+function drawFallingTears(){
+  ctx.save();
+  for(let tear of fallingTears){
+    ctx.globalAlpha = tear.opacity;
+    
+    // Draw sad emoji face as tear
     ctx.save();
-    ctx.translate(bucket.x, bucket.y);
-    ctx.rotate(bucket.angle);
-
-    ctx.fillStyle = "#996633";
-    ctx.fillRect(-bucket.w/2, -bucket.h/2, bucket.w, bucket.h);
-
-    ctx.fillStyle = "#5e3a1a";
-    ctx.fillRect(-bucket.w/2 + 10, -bucket.h/2 + 10, bucket.w - 20, bucket.h - 20);
-
-    ctx.restore();
-}
-
-// draw ball
-function drawBall() {
+    ctx.translate(tear.x, tear.y);
+    ctx.rotate(tear.vy * 0.05); // slight rotation based on speed
+    
+    // Face circle
+    ctx.fillStyle = '#ffd700';
+    ctx.strokeStyle = '#ff9900';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
-    ctx.fillStyle = "white";
+    ctx.arc(0, 0, tear.size, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
+    
+    // Sad eyes
+    ctx.fillStyle = '#2c2525';
+    ctx.beginPath();
+    const eyeOffset = tear.size * 0.35;
+    const eyeSize = tear.size * 0.15;
+    ctx.arc(-eyeOffset, -tear.size * 0.2, eyeSize, 0, Math.PI * 2);
+    ctx.arc(eyeOffset, -tear.size * 0.2, eyeSize, 0, Math.PI * 2);
+    ctx.fill();
+    
+    // Sad mouth
+    ctx.strokeStyle = '#2c2525';
+    ctx.lineWidth = tear.size * 0.08;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, tear.size * 0.3, tear.size * 0.45, 0.2 * Math.PI, 0.8 * Math.PI);
+    ctx.stroke();
+    
+    ctx.restore();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
 }
 
-// physics
-function update() {
-    if (!ball.dragging) {
-        ball.vy += gravity;
-        ball.x += ball.vx;
-        ball.y += ball.vy;
-    }
-
-    // floor
-    if (ball.y + ball.r > H) {
-        ball.y = H - ball.r;
-        ball.vy = -ball.vy * 0.4;
-        ball.vx *= 0.9;
-    }
-
-    // CHECK: inside bucket
-    let bx = bucket.x;
-    let by = bucket.y;
-
-    let angle = bucket.angle;
-    let cos = Math.cos(-angle);
-    let sin = Math.sin(-angle);
-
-    let rx = cos * (ball.x - bx) - sin * (ball.y - by);
-    let ry = sin * (ball.x - bx) + cos * (ball.y - by);
-
-    if (rx > -bucket.w/2 + 15 && rx < bucket.w/2 - 15 &&
-        ry > -bucket.h/2 + 15 && ry < bucket.h/2 - 15 &&
-        ball.vy > 0) {
-
-        // "caught"
-        ball.vx = 0;
-        ball.vy = 0;
-        ball.y += 0.3;
-    }
+// -----------------------------
+// Visuals: carnival medium
+// -----------------------------
+function drawVignette(){
+  const g = ctx.createRadialGradient(W/2,H/2,H*0.22,W/2,H/2,Math.max(W,H)*0.9);
+  g.addColorStop(0,'rgba(0,0,0,0.0)'); g.addColorStop(1,'rgba(0,0,0,0.48)');
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
 }
 
-// main loop
-function loop() {
-    ctx.clearRect(0,0,W,H);
+function drawStripedBackground(bgImg = bgImage){
+  if(bgImg.complete && bgImg.naturalWidth > 0){
+    ctx.drawImage(bgImg, 0, 0, W, H);
+  } else {
+    // Fallback while image loads
+    ctx.fillStyle = '#05040a';
+    ctx.fillRect(0, 0, W, H);
+  }
+}
 
-    drawBucket();
+function drawStringLights(){
+  // Removed
+}
+
+function drawMarquee(){
+  // Removed
+}
+
+function drawStage(){
+  // Removed
+}
+
+function drawBucket(b){
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  const totalTilt = (b.tilt || 0) + (b.wobble || 0);
+  ctx.rotate(totalTilt * Math.PI/180);
+
+  if(pailImage.complete && pailImage.naturalWidth > 0){
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(pailImage, -b.width/2, -b.height/2, b.width, b.height);
+  }
+
+  ctx.restore();
+}
+
+function drawBall(){
+  if(ball.disappear) return;
+
+  // Trail (glowy)
+  if(ball.trail.length){
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for(let i=0;i<ball.trail.length;i++){
+      const t = ball.trail[i];
+      const alpha = (i+1)/ball.trail.length * 0.22;
+      ctx.fillStyle = `rgba(255,100,100,${alpha})`;
+      ctx.beginPath();
+      ctx.ellipse(t.x, t.y, ball.r*(0.9 - i*0.01), ball.r*0.52, 0, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Shadow under ball
+  ctx.beginPath();
+  ctx.fillStyle = 'rgba(0,0,0,0.32)';
+  ctx.ellipse(ball.x, ball.y + ball.r*0.7, ball.r*1.05, ball.r*0.44, 0, 0, Math.PI*2); ctx.fill();
+
+  // Carnival-themed ball: stripes + glossy highlight
+  ctx.save();
+  ctx.translate(ball.x, ball.y);
+
+  // Base radial gradient
+  const baseG = ctx.createRadialGradient(-ball.r*0.25, -ball.r*0.25, 2, 0, 0, ball.r);
+  baseG.addColorStop(0, '#fff5f5');
+  baseG.addColorStop(0.25, '#ffb3b3');
+  baseG.addColorStop(0.6, '#ff6b6b');
+  baseG.addColorStop(1, '#b32b2b');
+  ctx.fillStyle = baseG;
+  ctx.beginPath(); ctx.arc(0,0,ball.r,0,Math.PI*2); ctx.fill();
+
+  // Clip to circle for stripes
+  ctx.beginPath(); ctx.arc(0,0,ball.r,0,Math.PI*2); ctx.clip();
+
+  // Draw angled carnival stripes
+  const stripeCols = ['rgba(255,255,255,0.18)','rgba(255,90,90,0.22)','rgba(255,160,120,0.10)'];
+  for(let s=-3;s<=3;s++){
+    ctx.save();
+    ctx.rotate(s * 0.28);
+    ctx.fillStyle = stripeCols[(s+3) % stripeCols.length];
+    ctx.beginPath();
+    ctx.rect(-ball.r*1.2, -ball.r*0.6, ball.r*2.4, ball.r*1.2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Small decorative star (center-left)
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,245,140,0.95)';
+  ctx.translate(-ball.r*0.25, -ball.r*0.05);
+  ctx.beginPath();
+  for(let i=0;i<5;i++){
+    const a = i * Math.PI*2/5;
+    const r1 = ball.r*0.12;
+    const r2 = ball.r*0.05;
+    ctx.lineTo(Math.cos(a)*r1, Math.sin(a)*r1);
+    ctx.lineTo(Math.cos(a+Math.PI/5)*r2, Math.sin(a+Math.PI/5)*r2);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+
+  // Glossy highlight
+  const hig = ctx.createRadialGradient(-ball.r*0.35, -ball.r*0.45, 1, -ball.r*0.1, -ball.r*0.1, ball.r*0.9);
+  hig.addColorStop(0,'rgba(255,255,255,0.95)'); hig.addColorStop(0.15,'rgba(255,255,255,0.55)'); hig.addColorStop(0.4,'rgba(255,255,255,0.06)'); hig.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.fillStyle = hig; ctx.beginPath(); ctx.arc(-ball.r*0.15, -ball.r*0.15, ball.r*0.9, 0, Math.PI*2); ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+
+  // Outer rim
+  ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(100,18,18,0.95)'; ctx.beginPath(); ctx.arc(0,0,ball.r-2,0,Math.PI*2); ctx.stroke();
+
+  ctx.restore();
+}
+
+// =============================
+// NEW POWER BAR (UPDATED DESIGN)
+// =============================
+function drawPowerBar(){
+  if(!powerPhase) return;
+  
+  ctx.save();
+
+  const cx = W * 0.85; // Move slightly more left
+  const cy = H * 0.35;
+  const tubeW = 40; // Make wider
+  const tubeH = 240; // Make taller
+  const radius = tubeW/2;
+
+  const ratio = clamp(power / CONFIG.maxPower, 0, 1);
+
+  // Tube background with white translucent
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  roundRect(ctx, cx-tubeW/2, cy-tubeH/2, tubeW, tubeH, radius, true, true);
+  ctx.fill();
+  ctx.strokeStyle='rgba(50,50,50,0.8)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Gradient fill
+  const grad = ctx.createLinearGradient(0, cy+tubeH/2, 0, cy-tubeH/2);
+  grad.addColorStop(0,'#00ff00');
+  grad.addColorStop(0.5,'#ffff00');
+  grad.addColorStop(1,'#ff6600');
+
+  const fillH = ratio * (tubeH - 10);
+  ctx.beginPath();
+  roundRect(ctx, cx-tubeW/2+5, cy+tubeH/2-fillH-5, tubeW-10, fillH, radius-5, true, false);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Glow at high power
+  if(ratio > 0.75){
+    ctx.globalCompositeOperation='lighter';
+    ctx.shadowColor='#ff6600';
+    ctx.shadowBlur=20;
+    ctx.fill();
+    ctx.globalCompositeOperation='source-over';
+  }
+
+  // Marker line
+  const markerY = cy + tubeH/2 - fillH;
+  ctx.strokeStyle='#000';
+  ctx.lineWidth=4;
+  ctx.beginPath();
+  ctx.moveTo(cx-tubeW/2-5,markerY);
+  ctx.lineTo(cx+tubeW/2+5,markerY);
+  ctx.stroke();
+
+  // Power label with background
+  const labelW = 90;
+  const labelH = 40;
+  const labelY = cy+tubeH/2+25;
+  
+  roundRect(ctx, cx-labelW/2, labelY, labelW, labelH, 10, true, true);
+  ctx.fillStyle='rgba(255,255,255,0.9)';
+  ctx.fill();
+  ctx.strokeStyle='rgba(50,50,50,0.8)';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  
+  ctx.fillStyle='#000000';
+  ctx.font='bold 18px Inter';
+  ctx.textAlign='center';
+  ctx.fillText('POWER', cx, labelY + labelH/2 + 7);
+  
+  ctx.restore();
+}
+
+function drawUI(){
+  const pad=16, w=180, h=70;
+  ctx.save();
+  ctx.textAlign='center';
+  
+  // Center SCORE box
+  const scoreX = (W/2) - w - 20; // Left of center
+  roundRect(ctx, scoreX, pad, w, h, 12, true, true); 
+  ctx.fillStyle='rgba(255,255,255,0.85)'; 
+  ctx.fill();
+  ctx.strokeStyle='rgba(200,200,200,0.5)'; 
+  ctx.lineWidth = 2; 
+  ctx.stroke();
+  ctx.fillStyle='#000000';
+  ctx.font='20px Inter';
+  ctx.fillText(`SCORE: ${score}`, scoreX+w/2, pad+h/2+6);
+
+  // Center TRIES box
+  const triesX = (W/2) + 20; // Right of center
+  roundRect(ctx, triesX, pad, w, h, 12, true, true); 
+  ctx.fillStyle='rgba(255,255,255,0.85)'; 
+  ctx.fill();
+  ctx.strokeStyle='rgba(200,200,200,0.5)'; 
+  ctx.lineWidth = 2; 
+  ctx.stroke();
+  ctx.fillStyle='#000000';
+  ctx.font='20px Inter';
+  ctx.fillText(`TRIES: ${tries}`, triesX+w/2, pad+h/2+6);
+
+  ctx.textAlign='left';
+  ctx.font='18px Inter'; ctx.fillStyle='rgba(255,240,200,0.95)'; ctx.fillText(`BEST: ${best}`, W*0.05, H*0.78);
+  
+  ctx.restore();
+}
+
+function drawGameOver(){
+  drawStripedBackground(bgImage);
+  
+  // Update and draw falling sad emoji tears
+  spawnFallingTears();
+  updateFallingTears();
+  drawFallingTears();
+  
+  // Draw the buckets in the background
+  for(const b of buckets){ drawBucket(b); }
+  
+  // Draw the ball if visible
+  if(!ball.disappear) drawBall();
+  
+  // Semi-transparent overlay
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, 0, W, H);
+  
+  ctx.save();
+  ctx.textAlign = 'center';
+  
+  // Animated sad emoji above the title (main one)
+  const emojiY = H * 0.18;
+  const bounce = Math.sin(menuTime * 0.003) * 8;
+  
+  // Sad face
+  ctx.save();
+  ctx.translate(W/2, emojiY + bounce);
+  
+  // Face circle
+  ctx.fillStyle = '#ffd700';
+  ctx.strokeStyle = '#ff9900';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  ctx.arc(0, 0, 40, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  
+  // Sad eyes
+  ctx.fillStyle = '#2c2525';
+  ctx.beginPath();
+  ctx.arc(-15, -8, 5, 0, Math.PI * 2);
+  ctx.arc(15, -8, 5, 0, Math.PI * 2);
+  ctx.fill();
+  
+  // Sad mouth (upside down curve)
+  ctx.strokeStyle = '#2c2525';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.arc(0, 15, 18, 0.2 * Math.PI, 0.8 * Math.PI);
+  ctx.stroke();
+  
+  // Tear drops (animated)
+  const tear1Y = 5 + Math.abs(Math.sin(menuTime * 0.005)) * 25;
+  const tear2Y = 5 + Math.abs(Math.sin(menuTime * 0.005 + Math.PI * 0.5)) * 25;
+  
+  ctx.fillStyle = 'rgba(100,180,255,0.8)';
+  ctx.beginPath();
+  ctx.ellipse(-20, tear1Y, 4, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  
+  ctx.beginPath();
+  ctx.ellipse(20, tear2Y, 4, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+  
+  ctx.restore();
+
+  // Game Over title
+  const titleBarW = Math.min(320, W * 0.65);
+  const titleBarH = 55;
+  const titleBarX = (W - titleBarW) / 2;
+  const titleBarY = H * 0.28;
+  ctx.fillStyle = 'rgba(255,80,80,0.85)';
+  ctx.shadowColor = 'rgba(0,0,0,0.4)';
+  ctx.shadowBlur = 20;
+  roundRect(ctx, titleBarX, titleBarY, titleBarW, titleBarH, 12, true, true);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 32px Inter';
+  ctx.fillText('GAME OVER', W/2, titleBarY + titleBarH/2 + 12);
+
+  // Score panel
+  const panelW = Math.min(340, W * 0.65);
+  const panelH = 120;
+  const panelX = (W - panelW) / 2;
+  const panelY = titleBarY + titleBarH + 20;
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.shadowColor = 'rgba(0,0,0,0.3)';
+  ctx.shadowBlur = 18;
+  roundRect(ctx, panelX, panelY, panelW, panelH, 16, true, true);
+  ctx.shadowBlur = 0;
+
+  ctx.fillStyle = '#2c2525';
+  ctx.font = 'bold 24px Inter';
+  ctx.fillText(`FINAL SCORE: ${score}`, W/2, panelY + 45);
+  ctx.font = '18px Inter';
+  ctx.fillText(`BEST: ${best}`, W/2, panelY + 80);
+
+  // Play again button
+  const btnW = 260, btnH = 50;
+  const btnY = panelY + panelH + 30;
+  ctx.fillStyle = 'rgba(80,200,120,0.85)';
+  ctx.shadowColor = 'rgba(80,200,120,0.5)';
+  ctx.shadowBlur = 20;
+  roundRect(ctx, W/2 - btnW/2, btnY, btnW, btnH, 12, true, true);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 18px Inter';
+  ctx.fillText('Click or press SPACE to play again', W/2, btnY + btnH/2 + 7);
+
+  ctx.restore();
+}
+
+function drawMenu(t = 0){
+  drawStripedBackground(menuBgImage);
+  ctx.save();
+  ctx.textAlign = 'center';
+
+  // Soft translucent header bar
+  const barW = Math.min(220, W * 0.50);
+  const barH = 35;
+  const barX = (W - barW) / 2;
+  const barY = H * 0.28;
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  ctx.shadowColor = 'rgba(0,0,0,0.28)';
+  ctx.shadowBlur = 12;
+  roundRect(ctx, barX, barY, barW, barH, 10, true, true);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#1e1a1a';
+  ctx.font = 'bold 22px Inter';
+  ctx.fillText('MECHANICS', W/2, barY + barH/2 + 8);
+
+  // Frosted body panel
+  const panelW = Math.min(420, W * 0.70);
+  const panelH = Math.min(250, H * 0.40);
+  const panelX = (W - panelW) / 2;
+  const panelY = barY + barH + 10;
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.shadowColor = 'rgba(0,0,0,0.25)';
+  ctx.shadowBlur = 14;
+  roundRect(ctx, panelX, panelY, panelW, panelH, 14, true, true);
+  ctx.shadowBlur = 0;
+
+  // Simple steps inside the panel
+  ctx.fillStyle = '#2c2525';
+  ctx.font = '15px Inter';
+  const lines = [
+    '1. Ball sweeps left ↔ right automatically',
+    '2. Press ENTER to lock the ball position',
+    '3. Watch the power tube; press SPACE to launch',
+    '4. Press SPACE again to ready the next shot',
+    '5. You have 3 tries each run'
+  ];
+  const listStart = panelY + 44;
+  const lineSpacing = 30;
+  for(let i=0;i<lines.length;i++){
+    ctx.fillText(lines[i], W/2, listStart + i*lineSpacing);
+  }
+
+  // Call-to-action overlay
+  const btnW = 200, btnH = 40;
+  const pulse = 0.55 + 0.25 * Math.sin(t * 0.004);
+  ctx.fillStyle = `rgba(255,152,0,${0.16 + pulse*0.12})`;
+  ctx.shadowColor = 'rgba(255,152,0,0.55)';
+  ctx.shadowBlur = 20 + pulse * 8;
+  roundRect(ctx, W/2 - btnW/2, panelY + panelH - 58, btnW, btnH, 10, true, true);
+  ctx.shadowBlur = 0;
+  drawTextOutline('Click or press SPACE/ENTER to start', W/2, panelY + panelH - 36, '12px Inter', '#1e1a1a', '#ffffff');
+
+  ctx.restore();
+}
+
+// -----------------------------
+// Input & aim handling
+// Ball moves automatically left-right, ENTER confirms position, SPACE shoots from power phase
+let aimMouse = { x: ball.x, y: ball.y };
+
+canvas.addEventListener('click', (e)=>{
+  const r = canvas.getBoundingClientRect();
+  const mx = (e.clientX - r.left) * (canvas.width / r.width);
+  const my = (e.clientY - r.top) * (canvas.height / r.height);
+
+  if(transitioning) return; // Ignore clicks during transition
+
+  if(gameState === 'menu'){
+    CONFIG = CONFIGS.medium;
+    startTransition('playing');
+    resetForNext();
+    return;
+  }
+
+  if(gameState === 'gameOver'){
+    score = 0; tries = 3; streak = 0; gameOver = false;
+    fallingTears = []; // Clear falling tears
+    startTransition('menu');
+    return;
+  }
+
+  if(gameState === 'playing'){
+    if(ball.waitingReset) return;
+  }
+});
+
+window.addEventListener('keydown', (e)=>{
+  // From menu: allow space/enter to start
+  if(gameState === 'menu' && (e.code === 'Space' || e.code === 'Enter')){
+    e.preventDefault();
+    if(transitioning) return;
+    CONFIG = CONFIGS.medium;
+    startTransition('playing');
+    resetForNext();
+    return;
+  }
+
+  // From game over: restart
+  if(gameState === 'gameOver' && e.code === 'Space'){
+    e.preventDefault();
+    if(transitioning) return;
+    score = 0; tries = 3; streak = 0; gameOver = false;
+    fallingTears = []; // Clear falling tears
+    startTransition('menu');
+    return;
+  }
+
+  if(gameState !== 'playing') return;
+  
+  if(e.code === 'Enter'){
+    // Confirm ball position, move to power phase
+    if(aimPhase && ballMoving && !ball.waitingReset){
+      aimPhase = false;
+      ballMoving = false;
+      powerPhase = true;
+      powerActive = true;
+      power = 0;
+      powerDir = 1;
+    }
+  }
+  
+  if(e.code === 'Space'){
+    e.preventDefault();
+    // Shoot with selected power
+    if(powerPhase && powerActive && !ball.waitingReset){
+      powerPhase = false;
+      powerActive = false;
+      launchBall();
+    } else if(ball.waitingReset){
+      // Check if this was the last try
+      if(tries <= 0){
+        gameState = 'gameOver';
+        gameOver = true;
+      } else {
+        // Reset for next shot - fully reset ball state
+        ball.x = W*0.5 + rnd(-12,12);
+        ball.y = H*0.88;
+        ball.trail = [];
+        ball.shot = false;
+        ball.waitingReset = false;
+        ball.bezier = null;
+        ball.t = 0;
+        ball.disappear = false;
+        ball.bounceOut = false;
+        ball.rimBounce = false;
+        ball.rimBounceT = 0;
+        ball.targetBucket = null;
+        aimPhase = true;
+        ballMoving = true;
+        powerPhase = false;
+        powerActive = false;
+        power = 0;
+        powerDir = 1;
+        shotPower = 0;
+      }
+    }
+  }
+});
+
+// -----------------------------
+// Launch: power affects arc height and speed
+// -----------------------------
+function launchBall(){
+  let nearest = buckets.reduce((prev,b) => Math.abs(b.x - ball.x) < Math.abs(prev.x - ball.x) ? b : prev);
+  ball.targetBucket = nearest;
+
+  const start = { x: ball.x, y: ball.y };
+  
+  shotPower = clamp(power, 0, CONFIG.maxPower);
+  const pRatio = shotPower / CONFIG.maxPower;
+  
+  // Ball shoots straight up from current position
+  // At 0 power: 10px distance (very short), at max power: 450px distance
+  const distance = 10 + pRatio * 440; // Much more dramatic power scaling
+  const end = { x: ball.x, y: ball.y - distance }; // Straight up - same X, less Y
+  
+  // Create a straight vertical line
+  const control = { x: ball.x, y: (start.y + end.y) / 2 };
+
+  ball.bezier = { start, control, end };
+  ball.t = 0;
+  ball.shot = true;
+  ball.disappear = false;
+  ball.rimBounce = false;
+  ball.rimBounceT = 0;
+}
+
+// -----------------------------
+// Update: flight, rim logic, scoring
+// -----------------------------
+function update(dt){
+  // Auto-move ball left-right during positioning phase
+  if(aimPhase && ballMoving && gameState === 'playing'){
+    ball.x += ballDirection * ballMoveSpeed;
+    const margin = 192; // 2 inch margin (192 pixels at standard DPI)
+    if(ball.x <= ball.r + margin){ ball.x = ball.r + margin; ballDirection = 1; }
+    if(ball.x >= W - ball.r - margin){ ball.x = W - ball.r - margin; ballDirection = -1; }
+  }
+  
+  // Handle bounce-out physics (missed shot bouncing out of the bucket)
+  if(ball.bounceOut){
+    ball.x += ball.bvx;
+    ball.y += ball.bvy;
+    ball.bvy += ball.gravity;
+
+    const floorY = H * 0.88; // landing y for ball on the stage
+    if(ball.y >= floorY){
+      ball.y = floorY;
+      ball.bounceOut = false;
+      ball.shot = false;
+      ball.waitingReset = true; // player must press Space to continue
+      spawnParticles(ball.x, ball.y, 'rgba(255,140,140,0.95)', 12);
+    }
+
+    updateParticles();
+    return;
+  }
+
+  if(powerActive){
+    power += powerDir * CONFIG.powerOscSpeed;
+    if(power >= CONFIG.maxPower){ power = CONFIG.maxPower; powerDir = -1; }
+    if(power <= 0){ power = 0; powerDir = 1; }
+  }
+
+  if(ball.shot && ball.bezier){
+    if(ball.rimBounce){
+      ball.rimBounceT += CONFIG.rimBounceSpeed;
+      const jiggle = Math.sin(ball.rimBounceT * Math.PI) * CONFIG.rimBounceAmount;
+      ball.y = ball.rimBounceBaseY + jiggle;
+      if(ball.rimBounceT >= 1){
+        ball.rimBounce = false;
+        ball.t = 1;
+      }
+    } else {
+      const pRatio = clamp(shotPower / CONFIG.maxPower, 0, 1);
+      const speedScale = 0.6 + pRatio * 0.9; // higher power -> faster flight
+      const step = CONFIG.bezierBaseSpeed * speedScale * (dt / 16.6667);
+      ball.t += step;
+      if(ball.t > 1) ball.t = 1;
+      const pos = bezierPoint(ball.bezier.start, ball.bezier.control, ball.bezier.end, ball.t);
+      ball.x = pos.x; ball.y = pos.y;
+      ball.trail.unshift({ x: ball.x, y: ball.y }); if(ball.trail.length > 22) ball.trail.pop();
+
+      const b = ball.targetBucket;
+      if(b && !ball.disappear && !ball.rimBounce){
+        const local = worldToBucketLocal(ball.x, ball.y, b);
+        if(local.y > - (b.height * 0.05) && local.y < (b.height * 0.30) && Math.abs(local.x) < b.width*0.6){
+          const rx = b.width * CONFIG.rimRxFactor, ry = b.height * CONFIG.rimRyFactor;
+          const inYOffset = b.height * CONFIG.rimYOffset;
+          const ly = local.y - inYOffset;
+          const v = (local.x*local.x)/(rx*rx) + (ly*ly)/(ry*ry);
+          if(v > 1 && v < 1.65 && ball.t < 0.96){
+            ball.rimBounce = true;
+            ball.rimBounceT = 0;
+            ball.rimBounceBaseY = ball.y;
+          }
+        }
+      }
+    }
+
+    if(ball.t >= 1 && !ball.rimBounce){
+      const b = ball.targetBucket;
+      
+      // Check if ball starting position was aligned with bucket (within tolerance)
+      const alignmentTolerance = 80; // pixels
+      const isAligned = Math.abs(ball.bezier.start.x - b.x) < alignmentTolerance;
+      
+      // Check if power is in the correct range (not too weak, not too strong)
+      const idealPower = CONFIG.maxPower * 0.5; // 50% power is ideal
+      const powerTolerance = CONFIG.maxPower * 0.2; // Allow 20% variance (40%-60%)
+      const powerDiff = Math.abs(shotPower - idealPower);
+      const isPowerCorrect = powerDiff <= powerTolerance;
+      
+      let hit = false;
+      if(b && isAligned && isPowerCorrect) {
+        hit = pointInBucketOpening(ball.x, ball.y, b);
+      }
+
+      if(hit){
+        // Successful shot: disappear into bucket and wait for reset
+        ball.disappear = true;
+        ball.waitingReset = true;
+        ball.shot = false;
+        score++; streak++; best = Math.max(best, score);
+        spawnParticles(b.x, b.y + b.height * (CONFIG.rimYOffset + 0.12), 'rgba(160,255,200,0.98)', 28);
+        b.wobble = CONFIG.bucketWobbleAmount;
+      } else {
+        // Missed: initiate a bounce-out animation so ball flies back out and lands on the floor
+        streak = 0;
+        spawnParticles(ball.x, ball.y, 'rgba(255,140,140,0.95)', 10);
+        // horizontal velocity away from bucket center
+        const dx = ball.x - (b ? b.x : W*0.5);
+        ball.bvx = (dx === 0 ? rnd(-1,1) : dx * 0.03) + rnd(-0.6,0.6);
+        ball.bvy = -6 - rnd(0,2);
+        ball.bounceOut = true;
+        ball.shot = false;
+        // waitingReset will be set when bounce lands
+      }
+
+      tries--;
+      if(tries <= 0) gameOver = true;
+    }
+  }
+
+  for(let b of buckets){
+    if(Math.abs(b.wobble) > 0.4) b.wobble *= CONFIG.bucketWobbleDecay;
+    else b.wobble = 0;
+  }
+
+  updateParticles();
+}
+
+// -----------------------------
+// Reset and helpers
+// -----------------------------
+function resetForNext(){
+  ball.x = W*0.5 + rnd(-12,12);
+  ball.y = H*0.88;
+  ball.trail = [];
+  ball.shot = false;
+  ball.waitingReset = false;
+  ball.bezier = null;
+  ball.t = 0;
+  ball.disappear = false;
+  ball.rimBounce = false; ball.rimBounceT = 0;
+  ball.targetBucket = null;
+  aimPhase = true;
+  powerPhase = false;
+  ballMoving = true;
+  ballDirection = 1;
+  powerActive = false;
+  power = 0; powerDir = 1; shotPower = 0;
+}
+
+// -----------------------------
+// Main render loop
+// -----------------------------
+function render(now){
+  const dt = now - lastTime; lastTime = now;
+  ctx.clearRect(0,0,W,H);
+
+  updateTransition();
+
+  if (gameState === 'menu') {
+    menuTime += dt;
+    drawMenu(menuTime);
+  } else if (gameState === 'gameOver') {
+    menuTime += dt;
+    drawGameOver();
+  } else {
+    menuTime = 0;
+    update(dt);
+
+    drawStripedBackground();
+
+    for(const b of buckets){ drawBucket(b); }
+
     drawBall();
-    update();
+    drawParticles();
+    drawPowerBar();
+    drawUI();
+    drawVignette();
 
-    requestAnimationFrame(loop);
-}
-loop();
-
-// mouse events
-canvas.addEventListener("mousedown", (e)=>{
-    let rect = canvas.getBoundingClientRect();
-    let mx = e.clientX - rect.left;
-    let my = e.clientY - rect.top;
-
-    if (Math.hypot(mx - ball.x, my - ball.y) < 25) {
-        ball.dragging = true;
-        dragStart = { x: mx, y: my };
-        ball.vx = 0;
-        ball.vy = 0;
+    // Draw instructions based on game phase
+    ctx.save();
+    ctx.textAlign='center';
+    
+    let instructionText = '';
+    if(ball.waitingReset){
+      instructionText = 'Press SPACE to continue';
+    } else if(aimPhase && ballMoving){
+      instructionText = 'Press ENTER to position ball';
+    } else if(powerPhase){
+      instructionText = 'Press SPACE to shoot';
     }
-});
+    
+    if(instructionText){
+      // Draw translucent white background box
+      ctx.font = '16px Inter';
+      const textWidth = ctx.measureText(instructionText).width;
+      const boxPadding = 20;
+      const boxWidth = textWidth + boxPadding * 2;
+      const boxHeight = 40;
+      const boxX = W/2 - boxWidth/2;
+      const boxY = H*0.93 - boxHeight/2;
+      
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      roundRect(ctx, boxX, boxY, boxWidth, boxHeight, 8, true, false);
+      
+      // Draw black text
+      ctx.fillStyle = '#000000';
+      ctx.font = '16px Inter';
+      ctx.fillText(instructionText, W/2, H*0.93 + 6);
+    }
+    ctx.restore();
+  }
 
-canvas.addEventListener("mousemove", (e)=>{
-    if (!ball.dragging) return;
-    let rect = canvas.getBoundingClientRect();
-    ball.x = e.clientX - rect.left;
-    ball.y = e.clientY - rect.top;
-});
+  drawTransition();
 
-canvas.addEventListener("mouseup", (e)=>{
-    if (!ball.dragging) return;
-    ball.dragging = false;
+  requestAnimationFrame(render);
+}
 
-    let rect = canvas.getBoundingClientRect();
-    let mx = e.clientX - rect.left;
-    let my = e.clientY - rect.top;
+// -----------------------------
+// Start
+// -----------------------------
+lastTime = performance.now();
+requestAnimationFrame(render);
 
-    let dx = dragStart.x - mx;
-    let dy = dragStart.y - my;
-
-    ball.vx = dx * 0.25;
-    ball.vy = dy * 0.25;
-});
-
-// reset with space
-window.addEventListener("keydown", (e)=>{
-    if (e.code === "Space") resetBall();
-});
+// ==============================
+// End of script
+// ==============================
 </script>
-
 </body>
 </html>
